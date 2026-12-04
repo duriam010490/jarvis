@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis</title>
+<style>
+  :root { --bg:#05080d; --fg:#d8ecff; --dim:#6f8aa3; --acc:#39c6ff; --warn:#ffb347; --ok:#5ef0a6; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:radial-gradient(ellipse at center,#0b1624 0%,var(--bg) 70%); color:var(--fg);
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:32px 20px 40px; display:flex; flex-direction:column; align-items:center; gap:22px; min-height:100%; }
+  h1 { margin:0; font-weight:300; letter-spacing:.5em; font-size:22px; color:var(--acc); text-indent:.5em; }
+  .reactor { width:190px; height:190px; border-radius:50%; position:relative; display:grid; place-items:center; cursor:pointer;
+    border:2px solid rgba(57,198,255,.35); box-shadow:0 0 40px rgba(57,198,255,.15), inset 0 0 40px rgba(57,198,255,.12); transition:.3s; }
+  .reactor::before { content:""; position:absolute; inset:18px; border-radius:50%; border:2px dashed rgba(57,198,255,.4); animation:spin 18s linear infinite; }
+  .reactor::after { content:""; width:64px; height:64px; border-radius:50%; background:radial-gradient(circle,#bff0ff 0%,var(--acc) 45%,rgba(57,198,255,0) 75%); opacity:.35; transition:.3s; }
+  .reactor[data-s="idle"]::after { opacity:.35; }
+  .reactor[data-s="standby"]::after { opacity:.7; animation:breathe 3.5s ease-in-out infinite; }
+  .reactor[data-s="listen"] { border-color:var(--ok); box-shadow:0 0 60px rgba(94,240,166,.35); }
+  .reactor[data-s="listen"]::after { background:radial-gradient(circle,#eafff4 0%,var(--ok) 45%,rgba(94,240,166,0) 75%); opacity:1; animation:breathe .9s ease-in-out infinite; }
+  .reactor[data-s="think"]::before { animation-duration:1.4s; border-color:var(--acc); }
+  .reactor[data-s="think"]::after { opacity:1; }
+  .reactor[data-s="speak"]::after { opacity:1; animation:breathe .45s ease-in-out infinite; }
+  .reactor[data-s="error"] { border-color:var(--warn); }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  @keyframes breathe { 50% { transform:scale(1.18); } }
+  #status { font-size:18px; text-align:center; min-height:26px; }
+  #heard { color:var(--dim); font-size:15px; text-align:center; min-height:22px; font-style:italic; max-width:100%; overflow-wrap:anywhere; }
+  .row { display:flex; gap:10px; width:100%; }
+  input[type=text], input[type=password] { flex:1; background:#0c1826; border:1px solid #1f3850; color:var(--fg); border-radius:10px; padding:12px 14px; font-size:15px; outline:none; }
+  input:focus { border-color:var(--acc); }
+  button { background:var(--acc); color:#021018; border:0; border-radius:10px; padding:12px 18px; font-weight:600; font-size:15px; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--dim); border:1px solid #1f3850; }
+  #log { width:100%; display:flex; flex-direction:column; gap:10px; }
+  .msg { padding:10px 14px; border-radius:12px; line-height:1.45; font-size:15px; overflow-wrap:anywhere; }
+  .me { background:#0f2236; align-self:flex-end; max-width:85%; }
+  .ai { background:#0a1a14; border:1px solid #13392a; align-self:flex-start; max-width:92%; }
+  .hint { color:var(--dim); font-size:13px; text-align:center; line-height:1.6; }
+  label.opt { color:var(--dim); font-size:13px; display:flex; gap:6px; align-items:center; cursor:pointer; }
+  #setup { width:100%; display:none; flex-direction:column; gap:10px; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>JARVIS</h1>
+
+  <div id="setup">
+    <div class="hint">Nhập mã bí mật giọng nói (chỉ cần một lần trên máy này).</div>
+    <div class="row">
+      <input id="keyInput" type="password" placeholder="Mã bí mật" autocomplete="off">
+      <button id="saveKey">Lưu</button>
+    </div>
+  </div>
+
+  <div class="reactor" id="reactor" data-s="idle" title="Bấm để bật / tắt"></div>
+  <div id="status">Bấm vào vòng tròn để bật Jarvis</div>
+  <div id="heard"></div>
+
+  <div class="row">
+    <input id="typed" type="text" placeholder="Hoặc gõ câu hỏi rồi Enter…">
+    <button id="send">Gửi</button>
+  </div>
+  <div class="row" style="justify-content:center; gap:20px; flex-wrap:wrap">
+    <label class="opt"><input type="checkbox" id="follow" checked> Nói tiếp không cần gọi tên (8 giây sau khi trả lời)</label>
+    <label class="opt"><input type="checkbox" id="mute"> Tắt tiếng</label>
+  </div>
+
+  <div id="log"></div>
+  <div class="hint">
+    Gọi <b>"Jarvis"</b> rồi nói luôn, ví dụ: "Jarvis, mai 8 giờ nhắc anh họp".<br>
+    Hãy để tab này mở trong cửa sổ riêng. Máy sẽ không tự tắt màn hình khi trang đang mở.
+  </div>
+  <button class="ghost" id="resetKey">Đổi mã bí mật</button>
+</main>
+
+<script>
+(() => {
+  const ENDPOINT = "https://hklzxemmabizzrraxvtp.supabase.co/functions/v1/jarvis?action=voice";
+  const $ = (id) => document.getElementById(id);
+  const reactor = $("reactor"), statusEl = $("status"), heardEl = $("heard"), logEl = $("log");
+
+  // ---------- lưu trữ an toàn ----------
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+    del(k) { try { localStorage.removeItem(k); } catch {} },
+  };
+  let KEY = null;
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("k")) { store.set("jarvis_key", h.get("k")); history.replaceState(null, "", location.pathname); }
+  KEY = store.get("jarvis_key");
+  function showSetup(v) { $("setup").style.display = v ? "flex" : "none"; }
+  showSetup(!KEY);
+  $("saveKey").onclick = () => {
+    const v = $("keyInput").value.trim();
+    if (!v) return;
+    KEY = v; store.set("jarvis_key", v); $("keyInput").value = ""; showSetup(false);
+    setStatus("Đã lưu mã. Bấm vào vòng tròn để bật Jarvis", "idle");
+  };
+  $("resetKey").onclick = () => { store.del("jarvis_key"); KEY = null; showSetup(true); };
+
+  // ---------- giao diện ----------
+  function setStatus(text, s) { statusEl.textContent = text; if (s) reactor.dataset.s = s; }
+  function addLog(cls, text) {
+    const d = document.createElement("div");
+    d.className = "msg " + cls; d.textContent = text;
+    logEl.prepend(d);
+    while (logEl.children.length > 12) logEl.lastChild.remove();
+  }
+
+  // ---------- âm báo ----------
+  let actx = null;
+  function beep(freq = 880, ms = 120) {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = freq; o.type = "sine";
+      g.gain.setValueAtTime(0.0001, actx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.18, actx.currentTime + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + ms / 1000);
+      o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + ms / 1000 + 0.02);
+    } catch {}
+  }
+
+  // ---------- giọng đọc tiếng Việt ----------
+  let viVoice = null;
+  function pickVoice() {
+    const vs = speechSynthesis.getVoices().filter((v) => /^vi/i.test(v.lang));
+    viVoice = vs.find((v) => /natural|online/i.test(v.name)) || vs.find((v) => /google/i.test(v.name)) || vs[0] || null;
+  }
+  if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+
+  function speak(text) {
+    return new Promise((resolve) => {
+      if ($("mute").checked || !("speechSynthesis" in window)) return resolve();
+      speechSynthesis.cancel();
+      const parts = text.replace(/\s+/g, " ").match(/[^.!?…;:]+[.!?…;:]*/g) || [text];
+      let i = 0;
+      const next = () => {
+        if (i >= parts.length) return resolve();
+        const u = new SpeechSynthesisUtterance(parts[i++].trim());
+        u.lang = "vi-VN"; if (viVoice) u.voice = viVoice; u.rate = 1.05;
+        u.onend = next; u.onerror = next;
+        speechSynthesis.speak(u);
+      };
+      next();
+    });
+  }
+
+  // ---------- nhận dạng từ đánh thức ----------
+  // chuẩn hóa từng ký tự (giữ nguyên độ dài để cắt câu gốc chính xác)
+  function norm(s) {
+    let out = "";
+    for (const ch of s) {
+      let c = ch.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+      if (c === "đ") c = "d";
+      out += (c[0] || " ");
+    }
+    return out;
+  }
+  const WAKE = /\b(jarvis|jarvi|jar vis|jav is|javis|gia ?vi[ts]?|gia ?bi[ts]|ja ?vi[ts]|da ?vi[ts]|gia ?uy[ts]|dar vis|giac vi[ts]|giam vi[ts]|java)\b/;
+
+  function extractCommand(text) {
+    const n = norm(text);
+    const m = WAKE.exec(n);
+    if (!m) return null;
+    let cmd = text.slice(m.index + m[0].length);
+    cmd = cmd.replace(/^[\s,.!?:;-]+/, "").replace(/^(ơi|oi)\b[\s,.!?]*/i, "").trim();
+    return cmd;
+  }
+
+  // ---------- nghe liên tục ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null, running = false, busy = false, awaitingUntil = 0, followUntil = 0, wakeLock = null;
+
+  async function keepAwake() {
+    try { if ("wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.onrelease = () => (wakeLock = null); } } catch {}
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && running) keepAwake(); });
+
+  function standby() {
+    if (!running) return setStatus("Jarvis đang tắt. Bấm vòng tròn để bật", "idle");
+    if (Date.now() < followUntil) setStatus("Anh cứ nói tiếp…", "listen");
+    else setStatus('Đang chờ anh gọi "Jarvis"…', "standby");
+  }
+
+  function startRec() {
+    if (!running || busy || !SR) return;
+    try { rec.start(); } catch { /* đã chạy */ }
+  }
+
+  function setupRec() {
+    rec = new SR();
+    rec.lang = "vi-VN"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.onresult = (e) => {
+      if (busy) return;
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i], t = r[0].transcript.trim();
+        if (!r.isFinal) { interim += t + " "; continue; }
+        if (t) handleFinal(t);
+        if (busy) return;
+      }
+      if (interim) {
+        heardEl.textContent = interim.trim();
+        if (WAKE.test(norm(interim)) && reactor.dataset.s !== "listen") { reactor.dataset.s = "listen"; statusEl.textContent = "Em nghe đây…"; }
+      }
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        running = false; setStatus("Chrome chưa cho dùng micro. Bấm biểu tượng ổ khóa trên thanh địa chỉ → cho phép Micro, rồi bật lại.", "error");
+      } else if (e.error === "network") {
+        setStatus("Mất mạng, đang thử lại…", "error");
+      }
+    };
+    rec.onend = () => { if (running && !busy) setTimeout(startRec, 300); };
+  }
+
+  function handleFinal(t) {
+    heardEl.textContent = t;
+    const now = Date.now();
+    const cmd = extractCommand(t);
+    if (cmd !== null) {
+      if (cmd.split(/\s+/).filter(Boolean).length >= 2) return ask(cmd);
+      awaitingUntil = now + 8000; beep(880); setStatus("Em nghe đây…", "listen");
+      setTimeout(() => { if (Date.now() >= awaitingUntil && !busy) standby(); }, 8200);
+      return;
+    }
+    if (now < awaitingUntil || ($("follow").checked && now < followUntil)) {
+      awaitingUntil = 0; followUntil = 0;
+      return ask(t);
+    }
+  }
+
+  async function ask(text) {
+    if (!KEY) { showSetup(true); setStatus("Cần nhập mã bí mật trước", "error"); return; }
+    busy = true; awaitingUntil = 0; followUntil = 0;
+    try { rec && rec.abort(); } catch {}
+    beep(660, 90);
+    addLog("me", text); heardEl.textContent = "";
+    setStatus("Đang suy nghĩ…", "think");
+    let reply = "";
+    try {
+      const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 60000);
+      const r = await fetch(ENDPOINT, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ key: KEY, text }), signal: ctrl.signal });
+      clearTimeout(to);
+      reply = (await r.text()).trim();
+      if (r.status === 403) { showSetup(true); }
+    } catch { reply = "Em không kết nối được tới bộ não, anh kiểm tra mạng giúp em."; }
+    addLog("ai", reply);
+    setStatus("…", "speak");
+    await speak(reply);
+    busy = false;
+    if ($("follow").checked) followUntil = Date.now() + 8000;
+    standby();
+    setTimeout(() => { if (!busy) standby(); }, 8100);
+    startRec();
+  }
+
+  // ---------- bật / tắt ----------
+  reactor.onclick = () => {
+    if (!SR) { setStatus("Trình duyệt này không hỗ trợ nghe giọng nói. Anh mở bằng Google Chrome hoặc Microsoft Edge nhé.", "error"); return; }
+    if (!KEY) { showSetup(true); setStatus("Nhập mã bí mật trước đã", "error"); return; }
+    if (running) {
+      running = false; try { rec.abort(); } catch {}
+      try { wakeLock && wakeLock.release(); } catch {}
+      return standby();
+    }
+    if (!rec) setupRec();
+    running = true;
+    // mở khóa âm thanh bằng cú bấm đầu tiên
+    try { speechSynthesis.speak(new SpeechSynthesisUtterance(" ")); } catch {}
+    beep(520, 80);
+    keepAwake();
+    startRec();
+    standby();
+  };
+
+  const sendTyped = () => { const v = $("typed").value.trim(); if (v && !busy) { $("typed").value = ""; ask(v); } };
+  $("send").onclick = sendTyped;
+  $("typed").addEventListener("keydown", (e) => { if (e.key === "Enter") sendTyped(); });
+
+  if (!SR) setStatus("Trình duyệt này không hỗ trợ nghe giọng nói. Anh mở bằng Google Chrome hoặc Microsoft Edge nhé.", "error");
+})();
+</script>
+</body>
+</html>
